@@ -11,6 +11,30 @@ db.sessions ||= {}; db.reports ||= [];
 const VOICE = path.join(__dirname, 'voice');
 fs.mkdirSync(VOICE, { recursive: true });
 const drop = list => list.forEach(m => m.voice && fs.rm(path.join(VOICE, m.voice), { force: true }, () => {}));
+// TURN для звонков: TURN_URLS (адреса через запятую), TURN_USER, TURN_PASS
+const ICE = [{ urls: 'stun:stun.l.google.com:19302' }];
+if (process.env.TURN_URLS) ICE.push({ urls: process.env.TURN_URLS.split(',').map(s => s.trim()).filter(Boolean), username: process.env.TURN_USER, credential: process.env.TURN_PASS });
+// ---------- push-уведомления (Web Push, без текста сообщения) ----------
+if (!db.vapid) { db.vapid = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }); save(); }
+const vapidKey = crypto.createPrivateKey({ key: db.vapid, format: 'jwk' });
+const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+const VAPID_PUB = Buffer.concat([Buffer.from([4]), Buffer.from(db.vapid.x, 'base64url'), Buffer.from(db.vapid.y, 'base64url')]).toString('base64url');
+const PUSH_HOSTS = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
+const active = new Map(); // endpoint -> когда приложение последний раз было на экране
+function notify(name) {
+  for (const endpoint of db.users[name]?.push || []) {
+    if (Date.now() - (active.get(endpoint) || 0) < 30000) continue;
+    const data = b64({ typ: 'JWT', alg: 'ES256' }) + '.' + b64({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 43200, sub: process.env.RENDER_EXTERNAL_URL || 'mailto:admin@example.com' });
+    const sig = crypto.sign('sha256', Buffer.from(data), { key: vapidKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+    fetch(endpoint, { method: 'POST', headers: { Authorization: `vapid t=${data}.${sig}, k=${VAPID_PUB}`, TTL: '86400', Urgency: 'high' } })
+      .then(r => {
+        if (!r.ok) console.log('Push не принят: ' + r.status);
+        if ((r.status === 404 || r.status === 410) && db.users[name]) { db.users[name].push = db.users[name].push.filter(e => e !== endpoint); save(); }
+      }).catch(e => console.log('Push не отправлен: ' + e.message));
+  }
+}
+const SW = `self.addEventListener('push', e => e.waitUntil(self.registration.showNotification('Lamp', { body: 'Новое сообщение или звонок', icon: '/icon-180.png', tag: 'lamp', renotify: true })));
+self.addEventListener('notificationclick', e => { e.notification.close(); e.waitUntil(clients.matchAll({ type: 'window' }).then(l => l.length ? l[0].focus() : clients.openWindow('/'))); });`;
 const sha = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 const who = t => db.sessions[sha(t)];
 const CONTACT = process.env.CONTACT || 'спросите того, кто вас пригласил';
@@ -58,6 +82,8 @@ http.createServer(async (req, res) => {
       streams.get(name).add(res);
       push(name, 'history', visible(name));
       push(name, 'contact', CONTACT);
+      push(name, 'ice', ICE);
+      push(name, 'vapid', VAPID_PUB);
       presence();
       req.on('close', () => {
         const s = streams.get(name); s?.delete(res);
@@ -65,6 +91,10 @@ http.createServer(async (req, res) => {
         presence();
       });
       return;
+    }
+    if (req.method === 'GET' && url.pathname === '/sw.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-cache' });
+      return res.end(SW);
     }
     if (req.method === 'GET' && url.pathname === '/voice') {
       const name = who(url.searchParams.get('token'));
@@ -124,7 +154,19 @@ http.createServer(async (req, res) => {
       [m.from, m.to].forEach(n => push(n, 'history', visible(n)));
       return reply(res, 200, {});
     }
+    if (url.pathname === '/push' || url.pathname === '/visible') {
+      const endpoint = String(b.endpoint || '');
+      let u; try { u = new URL(endpoint); } catch (e) { return reply(res, 400, {}); }
+      if (u.protocol !== 'https:' || !PUSH_HOSTS.test(u.hostname) || endpoint.length > 1000) return reply(res, 400, { error: 'Этот браузер не поддерживается' });
+      if (url.pathname === '/visible') { b.on ? active.set(endpoint, Date.now()) : active.delete(endpoint); }
+      else {
+        Object.values(db.users).forEach(x => x.push = (x.push || []).filter(e => e !== endpoint));
+        me.push = [...me.push, endpoint].slice(-5); save();
+      }
+      return reply(res, 200, {});
+    }
     if (url.pathname === '/logout') {
+      if (b.endpoint) me.push = (me.push || []).filter(e => e !== b.endpoint);
       delete db.sessions[sha(b.token)]; save();
       return reply(res, 200, {});
     }
@@ -171,9 +213,11 @@ http.createServer(async (req, res) => {
       }
       db.messages.push(m); drop(db.messages.splice(0, db.messages.length - 2000 > 0 ? db.messages.length - 2000 : 0)); save();
       [from, to].forEach(n => { if (!blocked(n, from)) push(n, 'message', m); });
+      notify(to);
       return reply(res, 200, {});
     }
     if (url.pathname === '/signal' && to) {
+      if (b.signal?.offer) notify(to);
       if (!streams.has(to)) return reply(res, 409, { error: 'Собеседник не в сети' });
       push(to, 'signal', { from, signal: b.signal });
       return reply(res, 200, {});

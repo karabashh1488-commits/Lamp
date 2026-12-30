@@ -43,7 +43,7 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
  <div class="bar"><input id="search" placeholder="🔍 Поиск по @юзернейму" autocapitalize="none" autocorrect="off" autocomplete="off"></div>
  <div id="users"></div>
  <div class="bar"><b id="title"></b><button id="audio">📞</button><button id="video">🎥</button><button id="block">🚫</button><button id="menu">⚙️</button></div>
- <div id="settings" class="bar" hidden><b id="me"></b><small id="contact"></small><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
+ <div id="settings" class="bar" hidden><b id="me"></b><small id="contact"></small><button id="bell">🔔 Уведомления</button><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
  <div id="log"></div>
  <form class="bar" id="send"><input id="text" autocomplete="off" placeholder="Сообщение"><button type="button" id="rec">🎤</button><button>➤</button></form>
 </div>
@@ -66,7 +66,7 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
 </div>
 <script>
 const $ = id => document.getElementById(id);
-let token, me, chat = null, users = [], msgs = [], unread = new Set(), call = null, queue = Promise.resolve();
+let token, me, chat = null, users = [], msgs = [], unread = new Set(), iceServers = [], vapid = '', endpoint = '', call = null, queue = Promise.resolve();
 const api = async (url, data) => {
   const r = await fetch(url, { method: 'POST', body: JSON.stringify({ token, ...data }) });
   const j = await r.json();
@@ -89,6 +89,8 @@ function enter() {
     if (type === 'history') { msgs = data; draw(); }
     if (type === 'message') { msgs.push(data); if (data.from !== me && data.from !== chat) unread.add(data.from); draw(); }
     if (type === 'users') { users = data; draw(); }
+    if (type === 'ice') iceServers = data;
+    if (type === 'vapid') { vapid = data; if (window.Notification?.permission === 'granted') subscribe().catch(() => {}); }
     if (type === 'contact') $('contact').textContent = 'Поддержка: ' + data;
     if (type === 'signal') queue = queue.then(() => onSignal(data)).catch(fail);
   };
@@ -237,14 +239,14 @@ async function connect(c) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: c.video });
   if (call !== c) { stream.getTracks().forEach(t => t.stop()); return false; }
   c.stream = stream; $('mine').srcObject = stream;
-  c.pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  c.pc = new RTCPeerConnection({ iceServers });
   stream.getTracks().forEach(t => c.pc.addTrack(t, stream));
   c.pc.ontrack = e => { $('theirs').srcObject = e.streams[0]; };
   c.pc.onicecandidate = e => { if (e.candidate) signal(c.peer, { ice: e.candidate }).catch(() => {}); };
   c.pc.onconnectionstatechange = () => {
     if (call !== c) return;
     if (c.pc.connectionState === 'connected') $('status').textContent = 'Разговор с ' + label(c.peer);
-    if (c.pc.connectionState === 'failed') fail(new Error('нет прямого соединения, нужен TURN-сервер'));
+    if (c.pc.connectionState === 'failed') fail(new Error(iceServers.length > 1 ? 'не удалось соединиться даже через TURN, проверьте его настройки' : 'нет прямого соединения, нужен TURN-сервер'));
   };
   return true;
 }
@@ -302,13 +304,39 @@ $('mute').onclick = () => {
 };
 
 const leave = () => { store(); location.reload(); };
+async function subscribe() {
+  await navigator.serviceWorker.register('/sw.js');
+  const reg = await navigator.serviceWorker.ready;
+  const key = Uint8Array.from(atob(vapid.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  let sub = await reg.pushManager.getSubscription();
+  // после перезапуска сервера ключ другой: старую подписку заменяем
+  const old = sub && new Uint8Array(sub.options.applicationServerKey);
+  if (sub && String(old) !== String(key)) { await sub.unsubscribe(); sub = null; }
+  sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await api('/push', { endpoint: sub.endpoint });
+  endpoint = sub.endpoint; seen();
+  $('bell').textContent = '🔔 Включены';
+}
+function seen() {
+  if (endpoint) fetch('/visible', { method: 'POST', keepalive: true, body: JSON.stringify({ token, endpoint, on: !document.hidden }) }).catch(() => {});
+}
+document.addEventListener('visibilitychange', seen);
+setInterval(() => document.hidden || seen(), 15000);
+$('bell').onclick = async () => {
+  if (!('serviceWorker' in navigator) || !window.PushManager || !window.Notification)
+    return alert('На iPhone сначала добавьте Lamp на экран «Домой» и откройте с этого значка (iOS 16.4 или новее).');
+  try {
+    if (await Notification.requestPermission() !== 'granted') return alert('Уведомления запрещены. Разрешите их в настройках.');
+    await subscribe();
+  } catch (e) { alert('Не получилось включить уведомления: ' + e.message); }
+};
 $('menu').onclick = () => $('settings').hidden = !$('settings').hidden;
 $('block').onclick = async () => {
   const on = !users.find(u => u.name === chat)?.blocked;
   if (on && !confirm('Заблокировать @' + chat + '?')) return;
   try { if (on && call?.peer === chat) hangup(true); await api('/block', { to: chat, on }); } catch (x) { alert(x.message); }
 };
-$('logout').onclick = async () => { await api('/logout', {}).catch(() => {}); leave(); };
+$('logout').onclick = async () => { await api('/logout', { endpoint }).catch(() => {}); leave(); };
 $('del').onclick = async () => {
   const pass = prompt('Аккаунт и сообщения удалятся навсегда. Введите пароль');
   if (!pass) return;
