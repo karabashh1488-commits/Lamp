@@ -21,7 +21,7 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const hash = (pass, salt) => crypto.scryptSync(pass, salt, 32).toString('hex');
 const push = (name, type, data) => streams.get(name)?.forEach(r => r.write(`data: ${JSON.stringify({ type, data })}\n\n`));
 const presence = () => {
-  streams.forEach((_, me) => push(me, 'users', Object.keys(db.users).map(n => ({ name: n, online: streams.has(n) && !blocked(n, me), blocked: blocked(me, n) }))));
+  streams.forEach((_, me) => push(me, 'users', Object.keys(db.users).map(n => ({ name: n, display: db.users[n].display || n, online: streams.has(n) && !blocked(n, me), blocked: blocked(me, n) }))));
 };
 let fails = 0; setInterval(() => fails = 0, 60000);
 setInterval(() => streams.forEach(s => s.forEach(r => r.write(': ping\n\n'))), 25000);
@@ -67,16 +67,17 @@ http.createServer(async (req, res) => {
     const b = await body(req);
     if (url.pathname === '/login') {
       if (fails > 20) return reply(res, 429, { error: 'Слишком много попыток, подождите минуту' });
-      const name = String(b.name || '').trim(), pass = String(b.pass || '');
+      const name = String(b.name || '').trim().replace(/^@/, '').toLowerCase(), pass = String(b.pass || '');
       if (b.code !== CODE) { fails++; return reply(res, 403, { error: 'Неверный код приглашения' }); }
-      if (!/^[\p{L}\p{N}_ -]{2,20}$/u.test(name) || name === '__proto__' || pass.length < 6)
-        return reply(res, 400, { error: 'Имя 2–20 символов, пароль от 6' });
+      const display = String(b.display || '').trim().slice(0, 30);
+      if (!/^[a-z][a-z0-9_]{3,19}$/.test(name) || pass.length < 6)
+        return reply(res, 400, { error: 'Юзернейм: 4–20 латинских букв, цифр или _, начинается с буквы. Пароль от 6 символов' });
       if (BAN.includes(name)) return reply(res, 403, { error: 'Аккаунт заблокирован' });
       if (!has(db.users, name)) {
         const salt = crypto.randomBytes(16).toString('hex');
-        db.users[name] = { salt, hash: hash(pass, salt) }; save();
+        db.users[name] = { salt, hash: hash(pass, salt), display: display || name }; save();
       } else if (hash(pass, db.users[name].salt) !== db.users[name].hash) {
-        fails++; return reply(res, 403, { error: 'Неверный пароль или имя занято' });
+        fails++; return reply(res, 403, { error: 'Юзернейм занят или неверный пароль' });
       }
       const token = crypto.randomBytes(24).toString('hex');
       db.sessions[sha(token)] = name; save();

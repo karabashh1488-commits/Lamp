@@ -25,7 +25,8 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
 </style></head><body>
 <form id="login">
  <h2>💡 Lamp</h2>
- <input id="name" placeholder="Имя" required>
+ <input id="name" placeholder="@юзернейм (латиницей)" autocapitalize="none" autocorrect="off" required>
+ <input id="display" placeholder="Ваше имя (только при регистрации)" maxlength="30">
  <input id="pass" type="password" placeholder="Пароль (новый или ваш)" required>
  <input id="code" placeholder="Код приглашения" required>
  <button>Войти</button><div id="err"></div>
@@ -33,7 +34,7 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
 <div id="app" hidden>
  <div id="users"></div>
  <div class="bar"><b id="title"></b><button id="audio">📞</button><button id="video">🎥</button><button id="block">🚫</button><button id="menu">⚙️</button></div>
- <div id="settings" class="bar" hidden><small id="contact"></small><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
+ <div id="settings" class="bar" hidden><b id="me"></b><small id="contact"></small><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
  <div id="log"></div>
  <form class="bar" id="send"><input id="text" autocomplete="off" placeholder="Сообщение"><button>➤</button></form>
 </div>
@@ -55,7 +56,7 @@ const store = v => { try { v ? localStorage.setItem('lamp', JSON.stringify(v)) :
 $('login').onsubmit = async e => {
   e.preventDefault();
   try {
-    ({ token, name: me } = await api('/login', { name: $('name').value, pass: $('pass').value, code: $('code').value }));
+    ({ token, name: me } = await api('/login', { name: $('name').value, display: $('display').value, pass: $('pass').value, code: $('code').value }));
   } catch (x) { $('err').textContent = x.message; return; }
   store({ token, me }); enter();
 };
@@ -72,24 +73,26 @@ function enter() {
   };
   es.onerror = () => { if (es.readyState === 2) { store(); location.reload(); } };
 }
+const label = n => users.find(u => u.name === n)?.display || n;
 function draw() {
+  $('me').textContent = '@' + me;
   $('users').replaceChildren(...[null, ...users.filter(u => u.name !== me)].map(u => {
     const b = document.createElement('button'), n = u ? u.name : null;
-    b.textContent = u ? (u.online ? '🟢 ' : '⚪ ') + n : 'Общий чат';
+    b.textContent = u ? (u.online ? '🟢 ' : '⚪ ') + u.display + ' @' + n : 'Общий чат';
     b.className = chat === n ? 'on' : '';
     b.onclick = () => { chat = n; draw(); };
     return b;
   }));
   $('title').textContent = chat || 'Общий чат';
   if (chat && !users.some(u => u.name === chat)) chat = null;
-  $('title').textContent = chat || 'Общий чат';
+  $('title').textContent = chat ? label(chat) + ' @' + chat : 'Общий чат';
   $('audio').hidden = $('video').hidden = $('block').hidden = !chat;
   $('block').textContent = users.find(u => u.name === chat)?.blocked ? 'Разблокировать' : '🚫';
   const list = msgs.filter(m => chat ? (m.from === chat && m.to === me) || (m.from === me && m.to === chat) : !m.to);
   $('log').replaceChildren(...list.map(m => {
     const d = document.createElement('div'), s = document.createElement('small');
     d.className = 'm' + (m.from === me ? ' me' : '');
-    s.textContent = m.from + ' · ' + new Date(m.time).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+    s.textContent = label(m.from) + ' @' + m.from + ' · ' + new Date(m.time).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
     d.append(s, m.text);
     if (m.from !== me) d.onclick = async () => {
       const reason = prompt('Пожаловаться на это сообщение? Напишите причину');
@@ -124,7 +127,7 @@ async function connect(c) {
   c.pc.onicecandidate = e => { if (e.candidate) signal(c.peer, { ice: e.candidate }).catch(() => {}); };
   c.pc.onconnectionstatechange = () => {
     if (call !== c) return;
-    if (c.pc.connectionState === 'connected') $('status').textContent = 'Разговор с ' + c.peer;
+    if (c.pc.connectionState === 'connected') $('status').textContent = 'Разговор с ' + label(c.peer);
     if (c.pc.connectionState === 'failed') fail(new Error('нет прямого соединения, нужен TURN-сервер'));
   };
   return true;
@@ -132,7 +135,7 @@ async function connect(c) {
 async function start(video) {
   if (call) return;
   const c = call = { peer: chat, video, ice: [] };
-  show('Звоним ' + c.peer + '…', false);
+  show('Звоним ' + label(c.peer) + '…', false);
   try {
     if (!await connect(c)) return;
     await c.pc.setLocalDescription(await c.pc.createOffer());
@@ -155,7 +158,7 @@ async function onSignal({ from, signal: s }) {
   if (s.offer) {
     if (call) return signal(from, { end: true });
     call = { peer: from, video: s.video, offer: s.offer, ice: [] };
-    return show((s.video ? 'Видеозвонок' : 'Звонок') + ' от ' + from, true);
+    return show((s.video ? 'Видеозвонок' : 'Звонок') + ' от ' + label(from) + ' @' + from, true);
   }
   if (!call || call.peer !== from) return;
   if (s.end) return hangup(false);
@@ -186,7 +189,7 @@ const leave = () => { store(); location.reload(); };
 $('menu').onclick = () => $('settings').hidden = !$('settings').hidden;
 $('block').onclick = async () => {
   const on = !users.find(u => u.name === chat)?.blocked;
-  if (on && !confirm('Заблокировать ' + chat + '?')) return;
+  if (on && !confirm('Заблокировать @' + chat + '?')) return;
   try { if (on && call?.peer === chat) hangup(true); await api('/block', { to: chat, on }); } catch (x) { alert(x.message); }
 };
 $('logout').onclick = async () => { await api('/logout', {}).catch(() => {}); leave(); };
