@@ -21,6 +21,10 @@ input{background:#1b2232;color:#fff;width:100%}button{background:#2f6df6;color:#
 .m.me{align-self:flex-end;background:#244c9c}.m small{display:block;color:#9ab;font-size:11px}
 #actions{position:fixed;left:0;right:0;bottom:0;background:#151c2c;justify-content:center;padding-bottom:calc(12px + env(safe-area-inset-bottom))}
 #users{min-height:56px}
+#log{background-size:cover;background-position:center}
+#walls{position:fixed;left:0;right:0;bottom:0;background:#151c2c;flex-wrap:wrap;justify-content:center;padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+#presets{display:flex;gap:8px;width:100%;justify-content:center;flex-wrap:wrap}#presets button{width:44px;height:44px;border:2px solid #fff6}
+.pick{background:#2f6df6;border-radius:8px;padding:10px 12px;cursor:pointer}
 #call{position:fixed;inset:0;background:#000e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}
 .av{width:36px;height:36px;border-radius:50%;background:#345;object-fit:cover;display:inline-grid;place-items:center;flex:none;font-weight:700}
 .av.big{width:110px;height:110px;font-size:44px;margin:auto}
@@ -42,12 +46,13 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
 <div id="app" hidden>
  <div class="bar"><input id="search" placeholder="🔍 Поиск по @юзернейму" autocapitalize="none" autocorrect="off" autocomplete="off"></div>
  <div id="users"></div>
- <div class="bar"><b id="title"></b><button id="audio">📞</button><button id="video">🎥</button><button id="block">🚫</button><button id="menu">⚙️</button></div>
+ <div class="bar"><b id="title"></b><button id="audio">📞</button><button id="video">🎥</button><button id="wall">🖼</button><button id="block">🚫</button><button id="menu">⚙️</button></div>
  <div id="settings" class="bar" hidden><b id="me"></b><small id="contact"></small><button id="bell">🔔 Уведомления</button><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
  <div id="log"></div>
  <form class="bar" id="send"><input id="text" autocomplete="off" placeholder="Сообщение"><button type="button" id="rec">🎤</button><button>➤</button></form>
 </div>
 <div id="actions" class="bar" hidden><button id="aedit">✏️ Изменить</button><button id="adelete" class="red">🗑 Удалить</button><button id="acancel">Отмена</button></div>
+<div id="walls" class="bar" hidden><span id="presets"></span><label class="pick">📷 Своё фото<input id="wfile" type="file" accept="image/*" hidden></label><button id="wclose">Закрыть</button></div>
 <div id="profile" hidden>
  <div id="pav"></div><h3 id="pname"></h3><div id="puser"></div><p id="pbio"></p>
  <div id="edit" style="display:grid;gap:10px" hidden>
@@ -186,6 +191,9 @@ function draw() {
   }));
   if (q && !names.length) $('users').textContent = 'Никого не нашли';
   $('title').textContent = chat ? label(chat) + ' @' + chat : '';
+  $('log').style.backgroundImage = chat ? wallpaper(chat) : '';
+  $('wall').hidden = !chat;
+  if (!chat) $('walls').hidden = true;
   $('audio').hidden = $('video').hidden = $('block').hidden = $('send').hidden = !chat;
   $('block').textContent = user(chat)?.blocked ? 'Разблокировать' : '🚫';
   if (!chat) return $('log').replaceChildren('Найдите человека по @юзернейму или выберите переписку.');
@@ -206,6 +214,44 @@ function draw() {
   }));
   $('log').scrollTop = 1e9;
 }
+// ---------- обои: свои для каждого чата, хранятся на этом устройстве ----------
+const WALLS = ['none',
+  'linear-gradient(160deg,#1d2b64,#4a2c6f)',
+  'linear-gradient(160deg,#0f3d2e,#1f6f5c)',
+  'linear-gradient(160deg,#5b1e3a,#a1452f)',
+  'linear-gradient(160deg,#04121f,#0e4d77)',
+  'linear-gradient(160deg,#232526,#414345)'];
+const chosen = new Map();
+const wallKey = n => 'lamp-wall-' + me + '-' + n;
+function wallpaper(n) {
+  let v = chosen.get(n);
+  if (v === undefined) { try { v = localStorage.getItem(wallKey(n)); } catch (e) {} chosen.set(n, v || ''); }
+  return v && v !== 'none' ? v : '';
+}
+function setWall(v) {
+  chosen.set(chat, v);
+  try { localStorage.setItem(wallKey(chat), v); } catch (e) { alert('Мало места: обои сохранятся только до перезагрузки'); }
+  draw();
+}
+$('presets').replaceChildren(...WALLS.map(w => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  if (w === 'none') b.textContent = '✕'; else b.style.background = w;
+  b.onclick = () => setWall(w);
+  return b;
+}));
+$('wall').onclick = () => $('walls').hidden = false;
+$('wclose').onclick = () => $('walls').hidden = true;
+$('wfile').onchange = async () => {
+  const f = $('wfile').files[0]; if (!f) return;
+  try {
+    const img = await createImageBitmap(f), k = Math.min(1, 1200 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+    c.width = img.width * k; c.height = img.height * k;
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    setWall('url(' + c.toDataURL('image/jpeg', 0.75) + ')');
+  } catch (e) { alert('Не получилось открыть эту картинку'); }
+  $('wfile').value = '';
+};
 let picked = null;
 function actions(m) { picked = m; $('aedit').hidden = !!m.voice; $('actions').hidden = false; }
 $('acancel').onclick = () => $('actions').hidden = true;
