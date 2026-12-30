@@ -8,6 +8,9 @@ let db = { users: {}, messages: [] };
 if (fs.existsSync(DB)) db = JSON.parse(fs.readFileSync(DB, 'utf8'));
 const save = () => fs.writeFileSync(DB, JSON.stringify(db));
 db.sessions ||= {}; db.reports ||= [];
+const VOICE = path.join(__dirname, 'voice');
+fs.mkdirSync(VOICE, { recursive: true });
+const drop = list => list.forEach(m => m.voice && fs.rm(path.join(VOICE, m.voice), { force: true }, () => {}));
 const sha = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 const who = t => db.sessions[sha(t)];
 const CONTACT = process.env.CONTACT || 'спросите того, кто вас пригласил';
@@ -21,7 +24,7 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const hash = (pass, salt) => crypto.scryptSync(pass, salt, 32).toString('hex');
 const push = (name, type, data) => streams.get(name)?.forEach(r => r.write(`data: ${JSON.stringify({ type, data })}\n\n`));
 const presence = () => {
-  streams.forEach((_, me) => push(me, 'users', Object.keys(db.users).map(n => ({ name: n, display: db.users[n].display || n, online: streams.has(n) && !blocked(n, me), blocked: blocked(me, n) }))));
+  streams.forEach((_, me) => push(me, 'users', Object.keys(db.users).map(n => ({ name: n, display: db.users[n].display || n, bio: db.users[n].bio || '', avatar: db.users[n].avatar || '', online: streams.has(n) && !blocked(n, me), blocked: blocked(me, n) }))));
 };
 let fails = 0; setInterval(() => fails = 0, 60000);
 setInterval(() => streams.forEach(s => s.forEach(r => r.write(': ping\n\n'))), 25000);
@@ -29,7 +32,7 @@ setInterval(() => streams.forEach(s => s.forEach(r => r.write(': ping\n\n'))), 2
 function body(req) {
   return new Promise((ok, no) => {
     let s = '';
-    req.on('data', c => { s += c; if (s.length > 100000) req.destroy(); });
+    req.on('data', c => { s += c; if (s.length > 1500000) req.destroy(); });
     req.on('end', () => { try { ok(JSON.parse(s)); } catch (e) { no(e); } });
   });
 }
@@ -63,6 +66,13 @@ http.createServer(async (req, res) => {
       });
       return;
     }
+    if (req.method === 'GET' && url.pathname === '/voice') {
+      const name = who(url.searchParams.get('token'));
+      const m = name && visible(name).find(x => x.voice === url.searchParams.get('id'));
+      if (!m) return reply(res, 404, {});
+      res.writeHead(200, { 'Content-Type': m.mime });
+      return fs.createReadStream(path.join(VOICE, m.voice)).on('error', () => res.end()).pipe(res);
+    }
     if (req.method !== 'POST') return reply(res, 404, {});
     const b = await body(req);
     if (url.pathname === '/login') {
@@ -88,6 +98,16 @@ http.createServer(async (req, res) => {
     const to = b.to && has(db.users, b.to) ? b.to : null;
     if (b.to && !to) return reply(res, 404, { error: 'Нет такого пользователя' });
     const me = db.users[from];
+    if (url.pathname === '/profile') {
+      const avatar = String(b.avatar ?? me.avatar ?? '');
+      if (avatar && (avatar.length > 60000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(avatar))) return reply(res, 400, { error: 'Не удалось сохранить аватарку' });
+      me.avatar = avatar;
+      me.display = String(b.display || '').trim().slice(0, 30) || from;
+      me.bio = String(b.bio || '').trim().slice(0, 150);
+      if (WORDS.some(w => (me.display + ' ' + me.bio).toLowerCase().includes(w))) { me.display = from; me.bio = ''; }
+      save(); presence();
+      return reply(res, 200, {});
+    }
     if (url.pathname === '/logout') {
       delete db.sessions[sha(b.token)]; save();
       return reply(res, 200, {});
@@ -108,6 +128,7 @@ http.createServer(async (req, res) => {
     if (url.pathname === '/delete') {
       if (hash(String(b.pass || ''), me.salt) !== me.hash) { fails++; return reply(res, 403, { error: 'Неверный пароль' }); }
       delete db.users[from];
+      drop(db.messages.filter(m => m.from === from || m.to === from));
       db.messages = db.messages.filter(m => m.from !== from && m.to !== from);
       Object.values(db.users).forEach(u => u.blocked = (u.blocked || []).filter(n => n !== from));
       Object.keys(db.sessions).forEach(k => { if (db.sessions[k] === from) delete db.sessions[k]; });
@@ -119,10 +140,19 @@ http.createServer(async (req, res) => {
     if (to && (blocked(to, from) || blocked(from, to))) return reply(res, 403, { error: 'Общение заблокировано' });
     if (url.pathname === '/send') {
       const text = String(b.text || '').trim().slice(0, 4000);
-      if (!text) return reply(res, 400, {});
+      let audio;
+      if (b.audio) {
+        audio = /^data:(audio\/(?:mp4|webm|ogg))[^,]*;base64,([A-Za-z0-9+/=]+)$/.exec(String(b.audio));
+        if (!audio) return reply(res, 400, { error: 'Этот формат записи не поддерживается' });
+      }
+      if (!text && !audio) return reply(res, 400, {});
       if (WORDS.some(w => text.toLowerCase().includes(w))) return reply(res, 400, { error: 'Сообщение содержит запрещённые слова' });
       const m = { from, to, text, time: Date.now() };
-      db.messages.push(m); db.messages = db.messages.slice(-2000); save();
+      if (audio) {
+        m.voice = crypto.randomBytes(12).toString('hex'); m.mime = audio[1];
+        fs.writeFileSync(path.join(VOICE, m.voice), Buffer.from(audio[2], 'base64'));
+      }
+      db.messages.push(m); drop(db.messages.splice(0, db.messages.length - 2000 > 0 ? db.messages.length - 2000 : 0)); save();
       (to ? new Set([from, to]) : streams.keys()).forEach(n => { if (!blocked(n, from)) push(n, 'message', m); });
       return reply(res, 200, {});
     }

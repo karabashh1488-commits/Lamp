@@ -20,6 +20,12 @@ input{background:#1b2232;color:#fff;width:100%}button{background:#2f6df6;color:#
 .m{background:#1b2232;border-radius:12px;padding:7px 11px;max-width:80%;align-self:flex-start;white-space:pre-wrap;overflow-wrap:anywhere}
 .m.me{align-self:flex-end;background:#244c9c}.m small{display:block;color:#9ab;font-size:11px}
 #call{position:fixed;inset:0;background:#000e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}
+.av{width:36px;height:36px;border-radius:50%;background:#345;object-fit:cover;display:inline-grid;place-items:center;flex:none;font-weight:700}
+.av.big{width:110px;height:110px;font-size:44px;margin:auto}
+#users button{display:flex;align-items:center;gap:6px}
+.who{display:flex;gap:6px;align-items:center;cursor:pointer}audio{display:block;max-width:220px;height:40px}
+#profile{position:fixed;inset:0;background:#0f1420;display:grid;align-content:start;gap:10px;padding:30px 16px;overflow-y:auto;text-align:center}
+.bar input{min-width:0}
 video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{max-height:18vh}
 .red{background:#d33}.green{background:#22a455}
 </style></head><body>
@@ -36,7 +42,18 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
  <div class="bar"><b id="title"></b><button id="audio">📞</button><button id="video">🎥</button><button id="block">🚫</button><button id="menu">⚙️</button></div>
  <div id="settings" class="bar" hidden><b id="me"></b><small id="contact"></small><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
  <div id="log"></div>
- <form class="bar" id="send"><input id="text" autocomplete="off" placeholder="Сообщение"><button>➤</button></form>
+ <form class="bar" id="send"><input id="text" autocomplete="off" placeholder="Сообщение"><button type="button" id="rec">🎤</button><button>➤</button></form>
+</div>
+<div id="profile" hidden>
+ <div id="pav"></div><h3 id="pname"></h3><div id="puser"></div><p id="pbio"></p>
+ <div id="edit" style="display:grid;gap:10px" hidden>
+  <label>Аватарка <input id="file" type="file" accept="image/*"></label>
+  <input id="edisplay" maxlength="30" placeholder="Имя">
+  <input id="ebio" maxlength="150" placeholder="О себе">
+  <button id="psave">Сохранить</button>
+ </div>
+ <button id="pwrite">Написать</button>
+ <button id="pclose">Закрыть</button>
 </div>
 <div id="call" hidden>
  <h3 id="status"></h3>
@@ -73,12 +90,84 @@ function enter() {
   };
   es.onerror = () => { if (es.readyState === 2) { store(); location.reload(); } };
 }
-const label = n => users.find(u => u.name === n)?.display || n;
+const user = n => users.find(u => u.name === n);
+const label = n => user(n)?.display || n;
+function avatar(n, big) {
+  const u = user(n), el = document.createElement(u?.avatar ? 'img' : 'span');
+  el.className = 'av' + (big ? ' big' : '');
+  if (u?.avatar) el.src = u.avatar; else el.textContent = label(n)[0].toUpperCase();
+  return el;
+}
+const players = new Map();
+function player(m) {
+  let a = players.get(m.voice);
+  if (!a) {
+    a = document.createElement('audio'); a.controls = true; players.set(m.voice, a);
+    a.onclick = e => e.stopPropagation();
+    fetch('/voice?id=' + m.voice + '&token=' + token).then(r => { if (!r.ok) throw 0; return r.blob(); })
+      .then(b => a.src = URL.createObjectURL(b)).catch(() => players.delete(m.voice));
+  }
+  return a;
+}
+let shown = null, newAvatar;
+function profile(n) {
+  const u = user(n); if (!u) return;
+  shown = n; newAvatar = undefined; $('file').value = '';
+  $('pav').replaceChildren(avatar(n, true));
+  $('pname').textContent = u.display; $('puser').textContent = '@' + n + (n === me ? '' : u.online ? ' · в сети' : ' · не в сети');
+  $('pbio').textContent = u.bio; $('edit').hidden = n !== me; $('pwrite').hidden = n === me;
+  $('edisplay').value = u.display; $('ebio').value = u.bio;
+  $('profile').hidden = false;
+}
+$('pclose').onclick = () => $('profile').hidden = true;
+$('pwrite').onclick = () => { chat = shown; $('profile').hidden = true; draw(); };
+$('title').onclick = () => chat && profile(chat);
+$('me').onclick = () => profile(me);
+$('file').onchange = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  try {
+    const img = await createImageBitmap(f), side = Math.min(img.width, img.height), c = document.createElement('canvas');
+    c.width = c.height = 160;
+    c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 160, 160);
+    newAvatar = c.toDataURL('image/jpeg', 0.8);
+    const p = document.createElement('img'); p.className = 'av big'; p.src = newAvatar; $('pav').replaceChildren(p);
+  } catch (e) { alert('Не получилось открыть эту картинку'); }
+};
+$('psave').onclick = async () => {
+  try { await api('/profile', { avatar: newAvatar, display: $('edisplay').value, bio: $('ebio').value }); $('profile').hidden = true; } catch (x) { alert(x.message); }
+};
+
+// ---------- голосовые ----------
+let recorder = null, starting = false;
+$('rec').onclick = async () => {
+  if (recorder) return recorder.stop();
+  if (starting) return;
+  starting = true;
+  const to = chat;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const type = ['audio/mp4', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t));
+    const r = new MediaRecorder(stream, { ...(type && { mimeType: type }), audioBitsPerSecond: 32000 }), parts = [];
+    const timer = setTimeout(() => r.state === 'recording' && r.stop(), 60000);
+    r.ondataavailable = e => parts.push(e.data);
+    r.onstop = () => {
+      clearTimeout(timer); stream.getTracks().forEach(t => t.stop()); recorder = null; $('rec').textContent = '🎤';
+      const f = new FileReader();
+      f.onload = async () => {
+        if (!confirm('Отправить голосовое сообщение?')) return;
+        try { await api('/send', { to, audio: f.result }); } catch (x) { alert(x.message); }
+      };
+      f.readAsDataURL(new Blob(parts, { type: r.mimeType }));
+    };
+    r.start(); recorder = r; $('rec').textContent = '⏹';
+  } catch (e) { alert('Нет доступа к микрофону'); }
+  starting = false;
+};
 function draw() {
   $('me').textContent = '@' + me;
   $('users').replaceChildren(...[null, ...users.filter(u => u.name !== me)].map(u => {
     const b = document.createElement('button'), n = u ? u.name : null;
-    b.textContent = u ? (u.online ? '🟢 ' : '⚪ ') + u.display + ' @' + n : 'Общий чат';
+    if (u) b.append(avatar(n), (u.online ? '🟢 ' : '⚪ ') + u.display); else b.textContent = 'Общий чат';
     b.className = chat === n ? 'on' : '';
     b.onclick = () => { chat = n; draw(); };
     return b;
@@ -93,7 +182,10 @@ function draw() {
     const d = document.createElement('div'), s = document.createElement('small');
     d.className = 'm' + (m.from === me ? ' me' : '');
     s.textContent = label(m.from) + ' @' + m.from + ' · ' + new Date(m.time).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
-    d.append(s, m.text);
+    s.className = 'who';
+    s.prepend(avatar(m.from));
+    s.onclick = e => { e.stopPropagation(); profile(m.from); };
+    d.append(s, m.voice ? player(m) : m.text);
     if (m.from !== me) d.onclick = async () => {
       const reason = prompt('Пожаловаться на это сообщение? Напишите причину');
       if (reason === null) return;
