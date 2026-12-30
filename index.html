@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Lamp</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Lamp">
+<meta name="theme-color" content="#0f1420">
+<style>
+*{box-sizing:border-box}#app,#login{padding-bottom:env(safe-area-inset-bottom)}body{margin:0;height:100dvh;font:16px system-ui,sans-serif;background:#0f1420;color:#eef}
+input,button{font:inherit;border:0;border-radius:8px;padding:10px 12px}
+input{background:#1b2232;color:#fff;width:100%}button{background:#2f6df6;color:#fff;cursor:pointer}
+#login{max-width:320px;margin:auto;padding:30px 16px;display:grid;gap:10px}
+#app{display:flex;flex-direction:column;height:100%}[hidden]{display:none!important}
+#users{display:flex;gap:6px;overflow-x:auto;padding:8px;flex:none}
+#users button{background:#1b2232;white-space:nowrap}#users button.on{background:#2f6df6}
+.bar{display:flex;gap:6px;padding:8px;align-items:center}.bar b{flex:1}
+#log{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
+.m{background:#1b2232;border-radius:12px;padding:7px 11px;max-width:80%;align-self:flex-start;white-space:pre-wrap;overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:#244c9c}.m small{display:block;color:#9ab;font-size:11px}
+#call{position:fixed;inset:0;background:#000e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}
+video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{max-height:18vh}
+.red{background:#d33}.green{background:#22a455}
+</style></head><body>
+<form id="login">
+ <h2>💡 Lamp</h2>
+ <input id="name" placeholder="Имя" required>
+ <input id="pass" type="password" placeholder="Пароль (новый или ваш)" required>
+ <input id="code" placeholder="Код приглашения" required>
+ <button>Войти</button><div id="err"></div>
+</form>
+<div id="app" hidden>
+ <div id="users"></div>
+ <div class="bar"><b id="title"></b><button id="audio">📞</button><button id="video">🎥</button><button id="block">🚫</button><button id="menu">⚙️</button></div>
+ <div id="settings" class="bar" hidden><small id="contact"></small><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
+ <div id="log"></div>
+ <form class="bar" id="send"><input id="text" autocomplete="off" placeholder="Сообщение"><button>➤</button></form>
+</div>
+<div id="call" hidden>
+ <h3 id="status"></h3>
+ <video id="theirs" autoplay playsinline></video><video id="mine" autoplay playsinline muted></video>
+ <div class="bar"><button id="accept" class="green">Принять</button><button id="mute">Выкл. микрофон</button><button id="end" class="red">Завершить</button></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let token, me, chat = null, users = [], msgs = [], call = null, queue = Promise.resolve();
+const api = async (url, data) => {
+  const r = await fetch(url, { method: 'POST', body: JSON.stringify({ token, ...data }) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Ошибка');
+  return j;
+};
+const store = v => { try { v ? localStorage.setItem('lamp', JSON.stringify(v)) : localStorage.removeItem('lamp'); } catch (e) {} };
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    ({ token, name: me } = await api('/login', { name: $('name').value, pass: $('pass').value, code: $('code').value }));
+  } catch (x) { $('err').textContent = x.message; return; }
+  store({ token, me }); enter();
+};
+function enter() {
+  $('login').hidden = true; $('app').hidden = false;
+  const es = new EventSource('/events?token=' + token);
+  es.onmessage = e => {
+    const { type, data } = JSON.parse(e.data);
+    if (type === 'history') { msgs = data; draw(); }
+    if (type === 'message') { msgs.push(data); draw(); }
+    if (type === 'users') { users = data; draw(); }
+    if (type === 'contact') $('contact').textContent = 'Поддержка: ' + data;
+    if (type === 'signal') queue = queue.then(() => onSignal(data)).catch(fail);
+  };
+  es.onerror = () => { if (es.readyState === 2) { store(); location.reload(); } };
+}
+function draw() {
+  $('users').replaceChildren(...[null, ...users.filter(u => u.name !== me)].map(u => {
+    const b = document.createElement('button'), n = u ? u.name : null;
+    b.textContent = u ? (u.online ? '🟢 ' : '⚪ ') + n : 'Общий чат';
+    b.className = chat === n ? 'on' : '';
+    b.onclick = () => { chat = n; draw(); };
+    return b;
+  }));
+  $('title').textContent = chat || 'Общий чат';
+  if (chat && !users.some(u => u.name === chat)) chat = null;
+  $('title').textContent = chat || 'Общий чат';
+  $('audio').hidden = $('video').hidden = $('block').hidden = !chat;
+  $('block').textContent = users.find(u => u.name === chat)?.blocked ? 'Разблокировать' : '🚫';
+  const list = msgs.filter(m => chat ? (m.from === chat && m.to === me) || (m.from === me && m.to === chat) : !m.to);
+  $('log').replaceChildren(...list.map(m => {
+    const d = document.createElement('div'), s = document.createElement('small');
+    d.className = 'm' + (m.from === me ? ' me' : '');
+    s.textContent = m.from + ' · ' + new Date(m.time).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+    d.append(s, m.text);
+    if (m.from !== me) d.onclick = async () => {
+      const reason = prompt('Пожаловаться на это сообщение? Напишите причину');
+      if (reason === null) return;
+      try { await api('/report', { to: m.from, time: m.time, reason }); alert('Жалоба отправлена'); } catch (x) { alert(x.message); }
+    };
+    return d;
+  }));
+  $('log').scrollTop = 1e9;
+}
+$('send').onsubmit = async e => {
+  e.preventDefault();
+  const text = $('text').value;
+  if (!text.trim()) return;
+  try { await api('/send', { to: chat, text }); $('text').value = ''; } catch (x) { alert(x.message); }
+};
+
+// ---------- звонки (WebRTC) ----------
+const signal = (to, s) => api('/signal', { to, signal: s });
+function fail(e) { alert('Звонок не удался: ' + e.message); hangup(true); }
+function show(text, incoming) {
+  $('call').hidden = false; $('status').textContent = text;
+  $('accept').hidden = !incoming; $('mute').hidden = incoming;
+}
+async function connect(c) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: c.video });
+  if (call !== c) { stream.getTracks().forEach(t => t.stop()); return false; }
+  c.stream = stream; $('mine').srcObject = stream;
+  c.pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  stream.getTracks().forEach(t => c.pc.addTrack(t, stream));
+  c.pc.ontrack = e => { $('theirs').srcObject = e.streams[0]; };
+  c.pc.onicecandidate = e => { if (e.candidate) signal(c.peer, { ice: e.candidate }).catch(() => {}); };
+  c.pc.onconnectionstatechange = () => {
+    if (call !== c) return;
+    if (c.pc.connectionState === 'connected') $('status').textContent = 'Разговор с ' + c.peer;
+    if (c.pc.connectionState === 'failed') fail(new Error('нет прямого соединения, нужен TURN-сервер'));
+  };
+  return true;
+}
+async function start(video) {
+  if (call) return;
+  const c = call = { peer: chat, video, ice: [] };
+  show('Звоним ' + c.peer + '…', false);
+  try {
+    if (!await connect(c)) return;
+    await c.pc.setLocalDescription(await c.pc.createOffer());
+    await signal(c.peer, { offer: c.pc.localDescription, video });
+  } catch (e) { fail(e); }
+}
+$('audio').onclick = () => start(false);
+$('video').onclick = () => start(true);
+$('accept').onclick = async () => {
+  const c = call; show('Соединяем…', false);
+  try {
+    if (!await connect(c)) return;
+    await c.pc.setRemoteDescription(c.offer);
+    for (const i of c.ice.splice(0)) await c.pc.addIceCandidate(i);
+    await c.pc.setLocalDescription(await c.pc.createAnswer());
+    await signal(c.peer, { answer: c.pc.localDescription });
+  } catch (e) { fail(e); }
+};
+async function onSignal({ from, signal: s }) {
+  if (s.offer) {
+    if (call) return signal(from, { end: true });
+    call = { peer: from, video: s.video, offer: s.offer, ice: [] };
+    return show((s.video ? 'Видеозвонок' : 'Звонок') + ' от ' + from, true);
+  }
+  if (!call || call.peer !== from) return;
+  if (s.end) return hangup(false);
+  if (s.answer) {
+    await call.pc.setRemoteDescription(s.answer);
+    for (const i of call.ice.splice(0)) await call.pc.addIceCandidate(i);
+  }
+  if (s.ice) {
+    if (call.pc?.remoteDescription) await call.pc.addIceCandidate(s.ice);
+    else call.ice.push(s.ice);
+  }
+}
+function hangup(tell) {
+  if (!call) return;
+  const c = call; call = null;
+  if (tell) signal(c.peer, { end: true }).catch(() => {});
+  c.stream?.getTracks().forEach(t => t.stop()); c.pc?.close();
+  $('theirs').srcObject = $('mine').srcObject = null; $('call').hidden = true;
+}
+$('end').onclick = () => hangup(true);
+$('mute').onclick = () => {
+  const t = call?.stream?.getAudioTracks()[0]; if (!t) return;
+  t.enabled = !t.enabled;
+  $('mute').textContent = t.enabled ? 'Выкл. микрофон' : 'Вкл. микрофон';
+};
+
+const leave = () => { store(); location.reload(); };
+$('menu').onclick = () => $('settings').hidden = !$('settings').hidden;
+$('block').onclick = async () => {
+  const on = !users.find(u => u.name === chat)?.blocked;
+  if (on && !confirm('Заблокировать ' + chat + '?')) return;
+  try { if (on && call?.peer === chat) hangup(true); await api('/block', { to: chat, on }); } catch (x) { alert(x.message); }
+};
+$('logout').onclick = async () => { await api('/logout', {}).catch(() => {}); leave(); };
+$('del').onclick = async () => {
+  const pass = prompt('Аккаунт и сообщения удалятся навсегда. Введите пароль');
+  if (!pass) return;
+  try { await api('/delete', { pass }); leave(); } catch (x) { alert(x.message); }
+};
+try { const v = JSON.parse(localStorage.getItem('lamp')); if (v) { ({ token, me } = v); enter(); } } catch (e) {}
+</script></body></html>
