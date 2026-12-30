@@ -19,6 +19,8 @@ input{background:#1b2232;color:#fff;width:100%}button{background:#2f6df6;color:#
 #log{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
 .m{background:#1b2232;border-radius:12px;padding:7px 11px;max-width:80%;align-self:flex-start;white-space:pre-wrap;overflow-wrap:anywhere}
 .m.me{align-self:flex-end;background:#244c9c}.m small{display:block;color:#9ab;font-size:11px}
+#actions{position:fixed;left:0;right:0;bottom:0;background:#151c2c;justify-content:center;padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+#users{min-height:56px}
 #call{position:fixed;inset:0;background:#000e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}
 .av{width:36px;height:36px;border-radius:50%;background:#345;object-fit:cover;display:inline-grid;place-items:center;flex:none;font-weight:700}
 .av.big{width:110px;height:110px;font-size:44px;margin:auto}
@@ -38,12 +40,14 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
  <button>Войти</button><div id="err"></div>
 </form>
 <div id="app" hidden>
+ <div class="bar"><input id="search" placeholder="🔍 Поиск по @юзернейму" autocapitalize="none" autocorrect="off" autocomplete="off"></div>
  <div id="users"></div>
  <div class="bar"><b id="title"></b><button id="audio">📞</button><button id="video">🎥</button><button id="block">🚫</button><button id="menu">⚙️</button></div>
  <div id="settings" class="bar" hidden><b id="me"></b><small id="contact"></small><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
  <div id="log"></div>
  <form class="bar" id="send"><input id="text" autocomplete="off" placeholder="Сообщение"><button type="button" id="rec">🎤</button><button>➤</button></form>
 </div>
+<div id="actions" class="bar" hidden><button id="aedit">✏️ Изменить</button><button id="adelete" class="red">🗑 Удалить</button><button id="acancel">Отмена</button></div>
 <div id="profile" hidden>
  <div id="pav"></div><h3 id="pname"></h3><div id="puser"></div><p id="pbio"></p>
  <div id="edit" style="display:grid;gap:10px" hidden>
@@ -62,7 +66,7 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
 </div>
 <script>
 const $ = id => document.getElementById(id);
-let token, me, chat = null, users = [], msgs = [], call = null, queue = Promise.resolve();
+let token, me, chat = null, users = [], msgs = [], unread = new Set(), call = null, queue = Promise.resolve();
 const api = async (url, data) => {
   const r = await fetch(url, { method: 'POST', body: JSON.stringify({ token, ...data }) });
   const j = await r.json();
@@ -83,7 +87,7 @@ function enter() {
   es.onmessage = e => {
     const { type, data } = JSON.parse(e.data);
     if (type === 'history') { msgs = data; draw(); }
-    if (type === 'message') { msgs.push(data); draw(); }
+    if (type === 'message') { msgs.push(data); if (data.from !== me && data.from !== chat) unread.add(data.from); draw(); }
     if (type === 'users') { users = data; draw(); }
     if (type === 'contact') $('contact').textContent = 'Поддержка: ' + data;
     if (type === 'signal') queue = queue.then(() => onSignal(data)).catch(fail);
@@ -165,28 +169,33 @@ $('rec').onclick = async () => {
 };
 function draw() {
   $('me').textContent = '@' + me;
-  $('users').replaceChildren(...[null, ...users.filter(u => u.name !== me)].map(u => {
-    const b = document.createElement('button'), n = u ? u.name : null;
-    if (u) b.append(avatar(n), (u.online ? '🟢 ' : '⚪ ') + u.display); else b.textContent = 'Общий чат';
-    b.className = chat === n ? 'on' : '';
-    b.onclick = () => { chat = n; draw(); };
-    return b;
+  if (chat && !user(chat)) chat = null;
+  if (chat) unread.delete(chat);
+  // в списке только переписки; поиск показывает всех подходящих по юзернейму
+  const q = $('search').value.trim().replace(/^@/, '').toLowerCase();
+  const recent = [...msgs].reverse().map(m => m.from === me ? m.to : m.from);
+  const names = q ? users.map(u => u.name).filter(n => n !== me && n.includes(q)) : [...new Set(chat ? [...recent, chat] : recent)].filter(user);
+  $('users').replaceChildren(...names.map(n => {
+    const u = user(n), btn = document.createElement('button');
+    btn.append(avatar(n), (u.online ? '🟢 ' : '⚪ ') + u.display + (q ? ' @' + n : '') + (unread.has(n) ? ' 🔵' : ''));
+    btn.className = chat === n ? 'on' : '';
+    btn.onclick = () => { chat = n; $('search').value = ''; draw(); };
+    return btn;
   }));
-  $('title').textContent = chat || 'Общий чат';
-  if (chat && !users.some(u => u.name === chat)) chat = null;
-  $('title').textContent = chat ? label(chat) + ' @' + chat : 'Общий чат';
-  $('audio').hidden = $('video').hidden = $('block').hidden = !chat;
-  $('block').textContent = users.find(u => u.name === chat)?.blocked ? 'Разблокировать' : '🚫';
-  const list = msgs.filter(m => chat ? (m.from === chat && m.to === me) || (m.from === me && m.to === chat) : !m.to);
-  $('log').replaceChildren(...list.map(m => {
+  if (q && !names.length) $('users').textContent = 'Никого не нашли';
+  $('title').textContent = chat ? label(chat) + ' @' + chat : '';
+  $('audio').hidden = $('video').hidden = $('block').hidden = $('send').hidden = !chat;
+  $('block').textContent = user(chat)?.blocked ? 'Разблокировать' : '🚫';
+  if (!chat) return $('log').replaceChildren('Найдите человека по @юзернейму или выберите переписку.');
+  $('log').replaceChildren(...msgs.filter(m => (m.from === chat && m.to === me) || (m.from === me && m.to === chat)).map(m => {
     const d = document.createElement('div'), s = document.createElement('small');
     d.className = 'm' + (m.from === me ? ' me' : '');
-    s.textContent = label(m.from) + ' @' + m.from + ' · ' + new Date(m.time).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+    s.textContent = label(m.from) + ' · ' + new Date(m.time).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ' · изменено' : '');
     s.className = 'who';
     s.prepend(avatar(m.from));
     s.onclick = e => { e.stopPropagation(); profile(m.from); };
     d.append(s, m.voice ? player(m) : m.text);
-    if (m.from !== me) d.onclick = async () => {
+    d.onclick = m.from === me ? () => actions(m) : async () => {
       const reason = prompt('Пожаловаться на это сообщение? Напишите причину');
       if (reason === null) return;
       try { await api('/report', { to: m.from, time: m.time, reason }); alert('Жалоба отправлена'); } catch (x) { alert(x.message); }
@@ -195,6 +204,21 @@ function draw() {
   }));
   $('log').scrollTop = 1e9;
 }
+let picked = null;
+function actions(m) { picked = m; $('aedit').hidden = !!m.voice; $('actions').hidden = false; }
+$('acancel').onclick = () => $('actions').hidden = true;
+$('adelete').onclick = async () => {
+  $('actions').hidden = true;
+  if (!confirm('Удалить сообщение у обоих?')) return;
+  try { await api('/msg-delete', { id: picked.id }); } catch (x) { alert(x.message); }
+};
+$('aedit').onclick = async () => {
+  $('actions').hidden = true;
+  const text = prompt('Изменить сообщение', picked.text);
+  if (text === null || !text.trim()) return;
+  try { await api('/msg-edit', { id: picked.id, text }); } catch (x) { alert(x.message); }
+};
+$('search').oninput = () => draw();
 $('send').onsubmit = async e => {
   e.preventDefault();
   const text = $('text').value;

@@ -18,7 +18,7 @@ const CONTACT = process.env.CONTACT || 'спросите того, кто вас
 const WORDS = fs.existsSync(path.join(__dirname, 'banned.txt')) ? fs.readFileSync(path.join(__dirname, 'banned.txt'), 'utf8').split('\n').map(w => w.trim().toLowerCase()).filter(Boolean) : [];
 const BAN = (process.env.BAN || '').split(',').map(s => s.trim()).filter(Boolean);
 const blocked = (a, b) => !!db.users[a]?.blocked?.includes(b);
-const visible = name => db.messages.filter(m => (!m.to || m.to === name || m.from === name) && !blocked(name, m.from));
+const visible = name => db.messages.filter(m => m.to && (m.to === name || m.from === name) && !blocked(name, m.from));
 const streams = new Map();  // имя -> Set открытых соединений
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const hash = (pass, salt) => crypto.scryptSync(pass, salt, 32).toString('hex');
@@ -108,6 +108,22 @@ http.createServer(async (req, res) => {
       save(); presence();
       return reply(res, 200, {});
     }
+    if (url.pathname === '/msg-delete' || url.pathname === '/msg-edit') {
+      const m = db.messages.find(x => x.id === b.id && x.from === from);
+      if (!m) return reply(res, 404, { error: 'Сообщение не найдено' });
+      if (url.pathname === '/msg-delete') {
+        db.messages = db.messages.filter(x => x !== m); drop([m]);
+      } else {
+        const text = String(b.text || '').trim().slice(0, 4000);
+        if (m.voice || !text) return reply(res, 400, { error: 'Это сообщение нельзя изменить' });
+        if (blocked(m.to, from) || blocked(from, m.to)) return reply(res, 403, { error: 'Общение заблокировано' });
+        if (WORDS.some(w => text.toLowerCase().includes(w))) return reply(res, 400, { error: 'Сообщение содержит запрещённые слова' });
+        m.text = text; m.edited = true;
+      }
+      save();
+      [m.from, m.to].forEach(n => push(n, 'history', visible(n)));
+      return reply(res, 200, {});
+    }
     if (url.pathname === '/logout') {
       delete db.sessions[sha(b.token)]; save();
       return reply(res, 200, {});
@@ -139,6 +155,7 @@ http.createServer(async (req, res) => {
     }
     if (to && (blocked(to, from) || blocked(from, to))) return reply(res, 403, { error: 'Общение заблокировано' });
     if (url.pathname === '/send') {
+      if (!to || to === from) return reply(res, 400, { error: 'Выберите собеседника' });
       const text = String(b.text || '').trim().slice(0, 4000);
       let audio;
       if (b.audio) {
@@ -147,13 +164,13 @@ http.createServer(async (req, res) => {
       }
       if (!text && !audio) return reply(res, 400, {});
       if (WORDS.some(w => text.toLowerCase().includes(w))) return reply(res, 400, { error: 'Сообщение содержит запрещённые слова' });
-      const m = { from, to, text, time: Date.now() };
+      const m = { id: crypto.randomBytes(8).toString('hex'), from, to, text, time: Date.now() };
       if (audio) {
         m.voice = crypto.randomBytes(12).toString('hex'); m.mime = audio[1];
         fs.writeFileSync(path.join(VOICE, m.voice), Buffer.from(audio[2], 'base64'));
       }
       db.messages.push(m); drop(db.messages.splice(0, db.messages.length - 2000 > 0 ? db.messages.length - 2000 : 0)); save();
-      (to ? new Set([from, to]) : streams.keys()).forEach(n => { if (!blocked(n, from)) push(n, 'message', m); });
+      [from, to].forEach(n => { if (!blocked(n, from)) push(n, 'message', m); });
       return reply(res, 200, {});
     }
     if (url.pathname === '/signal' && to) {
