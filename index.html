@@ -25,6 +25,10 @@ input{background:#1b2232;color:#fff;width:100%}button{background:#2f6df6;color:#
 #walls{position:fixed;left:0;right:0;bottom:0;background:#151c2c;flex-wrap:wrap;justify-content:center;padding-bottom:calc(12px + env(safe-area-inset-bottom))}
 #presets{display:flex;gap:8px;width:100%;justify-content:center;flex-wrap:wrap}#presets button{width:44px;height:44px;border:2px solid #fff6}
 .pick{background:#2f6df6;border-radius:8px;padding:10px 12px;cursor:pointer}
+#actions{flex-wrap:wrap}#reacts{display:flex;gap:10px;width:100%;justify-content:center}#reacts button{font-size:24px}
+.quote{border-left:3px solid #7ab0ff;padding-left:8px;margin:3px 0;font-size:13px;color:#bcd;cursor:pointer;max-height:40px;overflow:hidden}
+.reacts{display:flex;gap:6px;margin-top:4px}.reacts span{background:#0005;border-radius:10px;padding:1px 8px;font-size:14px}
+#replytext{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #call{position:fixed;inset:0;background:#000e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}
 .av{width:36px;height:36px;border-radius:50%;background:#345;object-fit:cover;display:inline-grid;place-items:center;flex:none;font-weight:700}
 .av.big{width:110px;height:110px;font-size:44px;margin:auto}
@@ -49,9 +53,10 @@ video{max-width:100%;max-height:55vh;background:#000;border-radius:10px}#mine{ma
  <div class="bar"><b id="title"></b><button id="audio">📞</button><button id="video">🎥</button><button id="wall">🖼</button><button id="block">🚫</button><button id="menu">⚙️</button></div>
  <div id="settings" class="bar" hidden><b id="me"></b><small id="contact"></small><button id="bell">🔔 Уведомления</button><button id="logout">Выйти</button><button id="del" class="red">Удалить аккаунт</button></div>
  <div id="log"></div>
+ <div id="replybar" class="bar" hidden><small id="replytext"></small><button id="replyx">✕</button></div>
  <form class="bar" id="send"><input id="text" autocomplete="off" placeholder="Сообщение"><button type="button" id="rec">🎤</button><button>➤</button></form>
 </div>
-<div id="actions" class="bar" hidden><button id="aedit">✏️ Изменить</button><button id="adelete" class="red">🗑 Удалить</button><button id="acancel">Отмена</button></div>
+<div id="actions" class="bar" hidden><div id="reacts"><button type="button">👍</button><button type="button">❤️</button><button type="button">👎</button></div><button id="areply">↩️ Ответить</button><button id="areport">⚠️ Пожаловаться</button><button id="aedit">✏️ Изменить</button><button id="adelete" class="red">🗑 Удалить</button><button id="acancel">Отмена</button></div>
 <div id="walls" class="bar" hidden><span id="presets"></span><label class="pick">📷 Своё фото<input id="wfile" type="file" accept="image/*" hidden></label><button id="wclose">Закрыть</button></div>
 <div id="profile" hidden>
  <div id="pav"></div><h3 id="pname"></h3><div id="puser"></div><p id="pbio"></p>
@@ -166,7 +171,7 @@ $('rec').onclick = async () => {
       const f = new FileReader();
       f.onload = async () => {
         if (!confirm('Отправить голосовое сообщение?')) return;
-        try { await api('/send', { to, audio: f.result }); } catch (x) { alert(x.message); }
+        try { await api('/send', { to, audio: f.result, replyTo: replying?.chat === to ? replying.id : undefined }); replying = null; draw(); } catch (x) { alert(x.message); }
       };
       f.readAsDataURL(new Blob(parts, { type: r.mimeType }));
     };
@@ -196,6 +201,10 @@ function draw() {
   if (!chat) $('walls').hidden = true;
   $('audio').hidden = $('video').hidden = $('block').hidden = $('send').hidden = !chat;
   $('block').textContent = user(chat)?.blocked ? 'Разблокировать' : '🚫';
+  if (replying && (!chat || replying.chat !== chat || !msgs.some(m => m.id === replying.id))) replying = null;
+  $('replybar').hidden = !replying;
+  if (replying) $('replytext').textContent = '↩️ ' + snippet(msgs.find(m => m.id === replying.id));
+  const log = $('log'), stick = drawn.chat !== chat || log.scrollHeight - log.scrollTop - log.clientHeight < 80, top = log.scrollTop;
   if (!chat) return $('log').replaceChildren('Найдите человека по @юзернейму или выберите переписку.');
   $('log').replaceChildren(...msgs.filter(m => (m.from === chat && m.to === me) || (m.from === me && m.to === chat)).map(m => {
     const d = document.createElement('div'), s = document.createElement('small');
@@ -204,15 +213,31 @@ function draw() {
     s.className = 'who';
     s.prepend(avatar(m.from));
     s.onclick = e => { e.stopPropagation(); profile(m.from); };
-    d.append(s, m.voice ? player(m) : m.text);
-    d.onclick = m.from === me ? () => actions(m) : async () => {
-      const reason = prompt('Пожаловаться на это сообщение? Напишите причину');
-      if (reason === null) return;
-      try { await api('/report', { to: m.from, time: m.time, reason }); alert('Жалоба отправлена'); } catch (x) { alert(x.message); }
-    };
+    d.id = 'm-' + m.id;
+    d.append(s);
+    if (m.replyTo) {
+      const src = msgs.find(x => x.id === m.replyTo), q = document.createElement('div');
+      q.className = 'quote';
+      q.textContent = src ? label(src.from) + ': ' + snippet(src) : 'Сообщение удалено';
+      q.onclick = e => { e.stopPropagation(); if (src) $('m-' + src.id)?.scrollIntoView({ block: 'center' }); };
+      d.append(q);
+    }
+    d.append(m.voice ? player(m) : m.text);
+    const r = Object.entries(m.reactions || {});
+    if (r.length) {
+      const row = document.createElement('div'); row.className = 'reacts';
+      for (const e of ['👍', '❤️', '👎']) {
+        const count = r.filter(x => x[1] === e).length; if (!count) continue;
+        const chip = document.createElement('span'); chip.textContent = e + ' ' + count; row.append(chip);
+      }
+      d.append(row);
+    }
+    d.onclick = () => actions(m);
     return d;
   }));
-  $('log').scrollTop = 1e9;
+  const count = log.children.length;
+  log.scrollTop = stick || count > drawn.count ? 1e9 : top;
+  drawn = { chat, count };
 }
 // ---------- обои: свои для каждого чата, хранятся на этом устройстве ----------
 const WALLS = ['none',
@@ -252,8 +277,27 @@ $('wfile').onchange = async () => {
   } catch (e) { alert('Не получилось открыть эту картинку'); }
   $('wfile').value = '';
 };
-let picked = null;
-function actions(m) { picked = m; $('aedit').hidden = !!m.voice; $('actions').hidden = false; }
+let picked = null, replying = null, drawn = { chat: null, count: 0 };
+const snippet = m => m.voice ? '🎤 Голосовое' : m.text.slice(0, 80);
+function actions(m) {
+  picked = m;
+  $('aedit').hidden = m.from !== me || !!m.voice;
+  $('adelete').hidden = m.from !== me;
+  $('areport').hidden = m.from === me;
+  $('actions').hidden = false;
+}
+[...$('reacts').children].forEach(b => b.onclick = async () => {
+  $('actions').hidden = true;
+  try { await api('/react', { id: picked.id, emoji: b.textContent }); } catch (x) { alert(x.message); }
+});
+$('areply').onclick = () => { $('actions').hidden = true; replying = { id: picked.id, chat }; draw(); $('text').focus(); };
+$('replyx').onclick = () => { replying = null; draw(); };
+$('areport').onclick = async () => {
+  $('actions').hidden = true;
+  const reason = prompt('Напишите причину жалобы');
+  if (reason === null) return;
+  try { await api('/report', { to: picked.from, time: picked.time, reason }); alert('Жалоба отправлена'); } catch (x) { alert(x.message); }
+};
 $('acancel').onclick = () => $('actions').hidden = true;
 $('adelete').onclick = async () => {
   $('actions').hidden = true;
@@ -271,7 +315,7 @@ $('send').onsubmit = async e => {
   e.preventDefault();
   const text = $('text').value;
   if (!text.trim()) return;
-  try { await api('/send', { to: chat, text }); $('text').value = ''; } catch (x) { alert(x.message); }
+  try { await api('/send', { to: chat, text, replyTo: replying?.id }); $('text').value = ''; replying = null; draw(); } catch (x) { alert(x.message); }
 };
 
 // ---------- звонки (WebRTC) ----------

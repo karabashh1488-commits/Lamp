@@ -138,6 +138,18 @@ http.createServer(async (req, res) => {
       save(); presence();
       return reply(res, 200, {});
     }
+    if (url.pathname === '/react') {
+      const m = visible(from).find(x => x.id === b.id);
+      if (!m) return reply(res, 404, { error: 'Сообщение не найдено' });
+      const other = m.from === from ? m.to : m.from;
+      if (blocked(other, from) || blocked(from, other)) return reply(res, 403, { error: 'Общение заблокировано' });
+      if (!['👍', '❤️', '👎'].includes(b.emoji)) return reply(res, 400, {});
+      m.reactions ||= {};
+      if (m.reactions[from] === b.emoji) delete m.reactions[from]; else m.reactions[from] = b.emoji;
+      save();
+      [m.from, m.to].forEach(n => push(n, 'history', visible(n)));
+      return reply(res, 200, {});
+    }
     if (url.pathname === '/msg-delete' || url.pathname === '/msg-edit') {
       const m = db.messages.find(x => x.id === b.id && x.from === from);
       if (!m) return reply(res, 404, { error: 'Сообщение не найдено' });
@@ -211,6 +223,7 @@ http.createServer(async (req, res) => {
         m.voice = crypto.randomBytes(12).toString('hex'); m.mime = audio[1];
         fs.writeFileSync(path.join(VOICE, m.voice), Buffer.from(audio[2], 'base64'));
       }
+      if (b.replyTo && visible(from).some(x => x.id === b.replyTo && (x.from === to || x.to === to))) m.replyTo = String(b.replyTo);
       db.messages.push(m); drop(db.messages.splice(0, db.messages.length - 2000 > 0 ? db.messages.length - 2000 : 0)); save();
       [from, to].forEach(n => { if (!blocked(n, from)) push(n, 'message', m); });
       notify(to);
